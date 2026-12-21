@@ -6,13 +6,15 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramNetworkError
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.types import Message, Update
 
-from bot import CHANNEL, DRAFT, Flow, challenge, photos
+from bot import CHANNEL, DRAFT, Flow, challenge, clear_legacy_profile, photos
 from storage import Store
 
 DSN = os.getenv("TEST_DATABASE_URL")
@@ -60,6 +62,39 @@ class FakeBot(Bot):
 
     def items(self, name):
         return [m for m in self.calls if m.__api_method__ == name]
+
+
+class Profile(unittest.IsolatedAsyncioTestCase):
+    async def test_normal_start_does_not_touch_profile(self):
+        for env in ({}, {"RENDER_GIT_COMMIT": "other", "CLEAR_PROFILE_COMMIT": "old"}):
+            with patch.dict(os.environ, env, clear=True):
+                bot = AsyncMock(spec=Bot)
+                await clear_legacy_profile(bot)
+                self.assertFalse(bot.mock_calls)
+
+    async def test_clear_default_fields_independently(self):
+        bot = AsyncMock(spec=Bot)
+        bot.get_my_description.return_value = SimpleNamespace(description="")
+        bot.get_my_short_description.return_value = SimpleNamespace(
+            short_description=""
+        )
+        bot.set_my_name.side_effect = TelegramBadRequest(
+            method=None, message="invalid name"
+        )
+        bot.get_my_name.return_value = SimpleNamespace(name="original")
+        with (
+            patch.dict(
+                os.environ,
+                {"RENDER_GIT_COMMIT": "target", "CLEAR_PROFILE_COMMIT": "target"},
+            ),
+            self.assertLogs("drewcopy") as logs,
+        ):
+            await clear_legacy_profile(bot)
+        bot.set_my_description.assert_awaited_once_with(description="")
+        bot.set_my_short_description.assert_awaited_once_with(short_description="")
+        bot.set_my_name.assert_awaited_once_with(name="")
+        self.assertIn("name=present", logs.output[-1])
+        self.assertIn("description=empty", logs.output[1])
 
 
 class Verification(unittest.TestCase):
@@ -171,6 +206,10 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.bot.items("sendMessage")[-1].reply_markup.inline_keyboard[0][0].url,
             CHANNEL,
+        )
+        self.assertEqual(
+            self.bot.items("sendMessage")[-2].text,
+            "You're one click away from learning about copy trading with Drewfx.",
         )
         job = await self.invite_job()
         self.assertEqual(len(job["messages"]), 7)

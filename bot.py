@@ -1,4 +1,4 @@
-"""Drewfx Copy Trading. Run one polling worker per bot token."""
+"""Run one polling worker per bot token."""
 
 import asyncio
 import logging
@@ -32,14 +32,10 @@ from psycopg_pool import PoolTimeout
 
 from storage import Store
 
-NAME = "Drewfx Copy Trading"
 CHANNEL = "https://t.me/DrewFXHub"
 DRAFT = "Hello, I want to start my $5,000 copy trading journey."
 CONTACT = "https://t.me/drewFxx?text=" + quote(DRAFT, safe="")
-INTRO = (
-    "You're one click away from learning about copy trading with Drewfx.\n\n"
-    "Thinking about a $5,000 goal? You can lose money, and profits are never guaranteed."
-)
+INTRO = "You're one click away from learning about copy trading with Drewfx."
 QUESTION = "Have you joined @DrewFXHub? Once you’ve joined, you can ask Drewfx about getting started."
 PRIVACY = (
     "After /start, Drewfx saves your Telegram ID, name, username, language, interaction times "
@@ -80,7 +76,7 @@ def challenge():
     rng.shuffle(options)
     buttons = inline([choice(str(n), f"sum:{n}") for n in options])
     return (
-        f"Complete this quick verification to continue.\n\nWhat is {a} + {b}?\n\nData & privacy · /privacy",
+        f"Complete this quick verification to continue.\n\nWhat is {a} + {b}?",
         total,
         buttons,
     )
@@ -123,12 +119,11 @@ class Flow:
             s = await self.db.stats(uid)
             rate = 100 * s["confirmed"] / max(1, s["total"])
             report = (
-                f"Drewfx · Users & Stats\n\nUsers  {s['total']}   ·   Starts  {s['starts']}\n"
+                f"Users & Stats\n\nUsers  {s['total']}   ·   Starts  {s['starts']}\n"
                 f"New today (UTC)  {s['today']}\nActive in 24 hours  {s['active']}\n\n"
                 f"Passed verification  {s['verified']}\nWrong attempts  {s['wrong']}\n"
                 f"Requested another link  {s['declined']}\n"
-                f"Self-reported joins  {s['confirmed']} ({rate:.1f}% of users)\n\n"
-                "Counts exclude admin previews. A Yes reply doesn’t verify membership or a sent DM."
+                f"Self-reported joins  {s['confirmed']} ({rate:.1f}% of users)"
             )
             await self.send(uid, report, PANEL, True)
         elif action == "users":
@@ -154,7 +149,7 @@ class Flow:
         else:
             await self.send(
                 uid,
-                f"{NAME} · Admin\n\nSelect a report or preview the user flow.\n"
+                "Admin\n\nSelect a report or preview the user flow.\n"
                 f"Channel photos ready · {len(photos(self.folder))}/5",
                 PANEL,
                 True,
@@ -341,6 +336,32 @@ class Flow:
                 await asyncio.sleep(2)
 
 
+async def clear_legacy_profile(bot):
+    """Only the explicitly selected release may clear the old default profile."""
+    target = os.getenv("CLEAR_PROFILE_COMMIT")
+    if not target or target != os.getenv("RENDER_GIT_COMMIT"):
+        return
+    for field, clear, read in (
+        (
+            "short_description",
+            bot.set_my_short_description,
+            bot.get_my_short_description,
+        ),
+        ("description", bot.set_my_description, bot.get_my_description),
+        ("name", bot.set_my_name, bot.get_my_name),
+    ):
+        try:
+            try:
+                await clear(**{field: ""})
+            except TelegramBadRequest:
+                # Some default fields may be mandatory. Verify the actual value.
+                LOG.warning("Telegram rejected clearing profile field %s", field)
+            current = getattr(await read(), field)
+            LOG.warning("Profile check %s=%s", field, "present" if current else "empty")
+        except (TelegramAPIError, OSError) as exc:
+            LOG.warning("Profile check %s failed (%s)", field, type(exc).__name__)
+
+
 async def main():
     logging.basicConfig(level=logging.WARNING)
     admin = int(os.environ["ADMIN_ID"])
@@ -356,13 +377,7 @@ async def main():
             dp = Dispatcher()
             dp.message.register(flow.message)
             dp.callback_query.register(flow.callback)
-            await bot.set_my_name(name=NAME)
-            await bot.set_my_short_description(
-                short_description="Explore copy trading with Drewfx, join the free channel and contact the admin."
-            )
-            await bot.set_my_description(
-                description="Solve a quick math question, join the free DrewFXHub channel and chat with Drewfx about copy trading. Trading can lead to losses. Returns are not guaranteed."
-            )
+            await clear_legacy_profile(bot)
             await bot.set_my_commands(
                 commands=[
                     BotCommand(command="start", description="Start verification"),
