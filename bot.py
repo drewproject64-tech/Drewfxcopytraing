@@ -213,11 +213,11 @@ class Flow:
             await self.db.transition(
                 user, old, "invite", ids, event="correct" if first else "no"
             )
-        except (TelegramAPIError, DatabaseError, PoolTimeout, OSError):
-            # Preserve the previous prompt for a retry if a partial send fails.
+        except (TelegramAPIError, OSError):
+            # A partial send isn't a completed step. Carry its IDs forward
+            # for cleanup after a successful retry, keeping the prompt last.
             if ids:
-                with suppress(TelegramAPIError):
-                    await self.bot.delete_messages(uid, ids)
+                await self.db.track_partial(uid, old["messages"], ids)
             raise
 
     async def send_invite(self, uid, first, ids):
@@ -273,9 +273,19 @@ class Flow:
                         + DRAFT,
                         DM,
                     )
-                    return await self.db.transition(
-                        q.from_user, old, "contact", [mid], event="yes"
+                    await self.db.transition(
+                        q.from_user, old, "contact", [m.message_id, mid], event="yes"
                     )
+                    # Keep the question as a receipt and leave the channel
+                    # accessible without presenting stale Yes/No buttons.
+                    with suppress(TelegramAPIError):
+                        await self.bot.edit_message_text(
+                            QUESTION + "\n\nYou answered “Yes, I've joined.”",
+                            chat_id=uid,
+                            message_id=m.message_id,
+                            reply_markup=JOIN,
+                        )
+                    return
             await q.answer("This step has expired. Use the latest message or /start.")
 
     async def run_job(self, job):
@@ -285,16 +295,21 @@ class Flow:
             if not old:
                 return
             try:
-                # A previous /start can supersede a timer. Only delete its own messages.
-                with suppress(TelegramBadRequest):
-                    await self.bot.delete_messages(uid, job["messages"])
                 prompt = None
-                if (
-                    job["ask"]
-                    and old["stage"] == "invite"
-                    and old["messages"] == job["messages"]
-                ):
-                    prompt = await self.send(uid, QUESTION, CHECK)
+                if job["ask"]:
+                    # A reminder only adds the question. Even if sending fails,
+                    # the user keeps their invitation and album.
+                    if old["stage"] == "invite" and old["messages"] == job["messages"]:
+                        prompt = await self.send(uid, QUESTION, CHECK)
+                else:
+                    retired = [
+                        mid for mid in job["messages"] if mid not in old["messages"]
+                    ]
+                    for start in range(0, len(retired), 100):
+                        with suppress(TelegramBadRequest):
+                            await self.bot.delete_messages(
+                                uid, retired[start : start + 100]
+                            )
                 await self.db.finish(job, prompt)
             except TelegramForbiddenError:
                 await self.db.finish(job)

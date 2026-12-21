@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramNetworkError
 from aiogram.types import Message, Update
 
 from bot import CHANNEL, DRAFT, Flow, challenge, photos
@@ -24,6 +25,7 @@ class FakeBot(Bot):
         super().__init__("123456:dummy")
         self.calls = []
         self.mid = 100
+        self.fail_text = None
 
     async def __call__(self, method, request_timeout=None):
         self.calls.append(method)
@@ -36,11 +38,23 @@ class FakeBot(Bot):
                 chat={"id": method.chat_id, "type": "private"},
             )
 
+        if (
+            method.__api_method__ == "sendMessage"
+            and self.fail_text
+            and self.fail_text in method.text
+        ):
+            raise TelegramNetworkError(
+                method=method, message="Simulated network failure"
+            )
         if method.__api_method__ == "sendMessage":
             return sent()
         if method.__api_method__ == "sendMediaGroup":
             return [sent() for _ in method.media]
-        if method.__api_method__ in ("deleteMessages", "answerCallbackQuery"):
+        if method.__api_method__ in (
+            "deleteMessages",
+            "answerCallbackQuery",
+            "editMessageText",
+        ):
             return True
         raise AssertionError(method.__api_method__)
 
@@ -160,18 +174,41 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         )
         job = await self.invite_job()
         self.assertEqual(len(job["messages"]), 7)
-        self.assertEqual(
-            self.bot.items("deleteMessages")[-1].message_ids, job["messages"]
-        )
+        self.assertFalse(self.bot.items("deleteMessages"))
+        initial = (await self.db.get(USER))["messages"]
+        self.assertEqual(initial, [*job["messages"], self.bot.mid])
         self.assertTrue(before + 5 <= job["due"] <= time.time() + 5.01)
         cleanup = await self.db.next_job()
         self.assertEqual(cleanup["messages"], [mid])
         self.assertTrue(before + 10 <= cleanup["due"] <= time.time() + 10.01)
         await self.flow.run_job(cleanup)
+        self.assertIsNone(await self.db.next_job())
+        before_no = time.time()
         await self.tap("no")
         self.assertEqual(len(self.bot.items("sendMediaGroup")), 1)
         self.assertEqual(len((await self.invite_job())["messages"]), 1)
+        cleanup = await self.db.next_job()
+        self.assertEqual(cleanup["messages"], initial)
+        self.assertGreaterEqual(cleanup["due"], before_no + 10)
+        await self.flow.run_job(cleanup)
+        retry = (await self.db.get(USER))["messages"]
+        self.assertEqual(len(retry), 2)
+        self.assertIsNone(await self.db.next_job())
+        before_yes = time.time()
         await self.tap("yes")
+        pair = [retry[-1], self.bot.mid]
+        self.assertEqual((await self.db.get(USER))["messages"], pair)
+        self.assertEqual(self.bot.items("editMessageText")[-1].message_id, pair[0])
+        cleanup = await self.db.next_job()
+        self.assertEqual(cleanup["messages"], retry[:-1])
+        self.assertGreaterEqual(cleanup["due"], before_yes + 10)
+        await self.flow.run_job(cleanup)
+        self.assertIsNone(await self.db.next_job())
+        self.assertFalse(
+            any(
+                set(pair) & set(m.message_ids) for m in self.bot.items("deleteMessages")
+            )
+        )
         link = urlparse(
             self.bot.items("sendMessage")[-1].reply_markup.inline_keyboard[0][0].url
         )
@@ -247,20 +284,78 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         await self.feed("page:1", ADMIN, self.bot.mid)
         self.assertIn("Page 2", self.bot.items("sendMessage")[-1].text)
 
+    async def test_failed_deliveries_do_not_delete(self):
+        await self.feed("/start")
+        row = await self.db.get(USER)
+        self.bot.fail_text = "Join our free"
+        with self.assertRaises(TelegramNetworkError):
+            await self.tap(f"sum:{row['answer']}")
+        self.assertIsNone(await self.db.next_job())
+        self.assertEqual((await self.db.get(USER))["messages"][-1], row["messages"][0])
+        self.bot.fail_text = None
+        await self.tap(f"sum:{row['answer']}")
+        self.bot.fail_text = "Have you joined"
+        await self.invite_job()
+        self.assertEqual((await self.db.get(USER))["stage"], "invite")
+        self.assertFalse(self.bot.items("deleteMessages"))
+        self.bot.fail_text = None
+        await self.invite_job()
+        await self.flow.run_job(await self.db.next_job())
+        self.assertIsNone(await self.db.next_job())
+        original = await self.db.get(USER)
+        for action, text in (("yes", "Tap below"), ("no", "Join @")):
+            self.bot.fail_text = text
+            with self.assertRaises(TelegramNetworkError):
+                await self.tap(action)
+            self.assertEqual(await self.db.get(USER), original)
+            self.assertIsNone(await self.db.next_job())
+
+    async def test_legacy_question_and_restart_preserve_pair(self):
+        await self.verify()
+        await self.invite_job()
+        # The previous worker only stored the question ID.
+        await self.db.one(
+            "UPDATE drewcopy_users SET messages=%s WHERE uid=%s", ([self.bot.mid], USER)
+        )
+        await self.flow.run_job(await self.db.next_job())
+        await self.tap("yes")
+        self.assertIsNone(await self.db.next_job())
+        await self.feed("/start")
+        self.assertIsNone(await self.db.next_job())
+
     async def test_real_timers(self):
+        for i in range(5):
+            (self.folder / f"{i}.jpg").write_bytes(b"photo")
         worker = asyncio.create_task(self.flow.timers())
         try:
             await self.verify()
             start = time.monotonic()
-            async with asyncio.timeout(15):
-                while len(self.bot.items("deleteMessages")) < 1:
+            invited = (await self.db.get(USER))["messages"]
+            async with asyncio.timeout(32):
+                while (await self.db.get(USER))["stage"] != "question":
                     await asyncio.sleep(0.05)
                 self.assertGreaterEqual(time.monotonic() - start, 4.5)
-                self.assertEqual((await self.db.get(USER))["stage"], "question")
-                self.assertLess(time.monotonic() - start, 9)
+                self.assertFalse(self.bot.items("deleteMessages"))
+                question = self.bot.mid
+                # Leave the question unanswered beyond both old timers.
+                while time.monotonic() - start < 16:
+                    await asyncio.sleep(0.1)
+                self.assertEqual(
+                    [m.message_ids for m in self.bot.items("deleteMessages")], [[101]]
+                )
+                self.assertIsNone(await self.db.next_job())
+                before = time.monotonic()
+                await self.tap("yes")
                 while len(self.bot.items("deleteMessages")) < 2:
                     await asyncio.sleep(0.05)
-                self.assertGreaterEqual(time.monotonic() - start, 9.5)
+                self.assertGreaterEqual(time.monotonic() - before, 10)
+                self.assertEqual(
+                    self.bot.items("deleteMessages")[-1].message_ids, invited
+                )
+                self.assertEqual(
+                    (await self.db.get(USER))["messages"], [question, self.bot.mid]
+                )
+                self.assertIsNone(await self.db.next_job())
         finally:
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)

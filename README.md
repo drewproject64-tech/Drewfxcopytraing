@@ -21,9 +21,9 @@ A dedicated database is recommended. The app creates drewcopy_users and drewcopy
 
 - /start generates a fresh addition question with three distinct choices. Wrong answers leave the question open. Older questions and repeated taps cannot advance another step.
 - A correct answer sends the introduction, the five-photo album if available, then the invitation with **Join Channel**. Telegram's [album API](https://core.telegram.org/bots/api#sendmediagroup) has no keyboard parameter, so the button sits directly below the photos in a separate message. Missing or rejected albums fall back to a text invitation.
-- Five seconds after the invitation is sent, the worker requests deletion of the intro, photos and invitation and asks whether the user joined. **No** sends only the channel link and repeats the question after five seconds. **Yes** accepts the answer without checking channel membership.
+- Five seconds after sending the invitation, the bot adds a Yes/No question. The introduction, album and Join Channel button stay visible while the user decides. Opening the channel alone never starts deletion. **No** sends only the channel link and repeats the question after five seconds. **Yes** accepts the answer without checking channel membership.
 - **Message @drewFxx** opens a [draft](https://core.telegram.org/api/links#public-username-links) saying “Hello, I want to start my $5,000 copy trading journey.” The user reviews it and presses Send. The text is also shown for manual copying.
-- Replaced quiz and confirmation prompts are removed after ten seconds. Active questions and the final contact button stay until replaced. Scheduled jobs survive restarts. Telegram limits and downtime can delay or prevent deletion. /start resets the flow at any time.
+- After a correct answer, No, Yes or a restart, the bot waits until Telegram accepts the next message before starting a ten-second countdown for the replaced messages. On Yes, the last two messages stay without a timer, even on a later restart. The answered question retains a channel link and the final message opens the admin chat. Scheduled jobs survive restarts. Telegram limits and downtime can delay or prevent deletion. /start resets the flow at any time.
 
 ## Private dashboard
 
@@ -37,7 +37,7 @@ The configured numeric ID can use /admin or /start in private to show a persiste
 
 Reports refresh on request. Starts and wrong answers count attempts. Verified users, repeat-link requesters and self-reported joins count distinct saved users. The percentage divides users who ever answered Yes by total saved users. Link clicks, actual memberships, sent DMs and trading results are not measured.
 
-The database keeps basic Telegram profile fields, interaction times, counters, current verification state and message IDs. No chat text, phone numbers or trading credentials are collected. /privacy explains this. /forget removes the sender's record, cancels pending tasks and attempts to delete tracked messages. Totals reflect retained records.
+The database keeps basic Telegram profile fields, interaction times, counters, current verification state and message IDs. No chat text, phone numbers or trading credentials are collected. /privacy explains this. /forget removes the sender's record, cancels pending tasks and attempts to delete tracked messages. Previously completed pairs from earlier sessions may remain in Telegram. Totals reflect retained records.
 
 ## Testing
 

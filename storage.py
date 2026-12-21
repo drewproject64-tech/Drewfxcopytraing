@@ -81,8 +81,15 @@ class Store:
         self.changed.set()
         return sorted(ids)
 
+    async def track_partial(self, uid, current, sent):
+        await self.one(
+            """UPDATE drewcopy_users SET messages=%s
+               WHERE uid=%s AND messages=%s::bigint[]""",
+            ([*sent, *current], uid, current),
+        )
+
     async def transition(self, user, old, stage, messages, answer=None, event=None):
-        """Write the new prompt, counters and cleanup deadlines atomically."""
+        """Called only after Telegram accepts the user's next requested message."""
         now = time.time()
         uid = user.id
         async with self.pool.connection() as db:
@@ -116,8 +123,12 @@ class Store:
             enqueue = (
                 "INSERT INTO drewcopy_jobs(uid,due,messages,ask) VALUES (%s,%s,%s,%s)"
             )
-            if old and old["stage"] != "invite":
-                await db.execute(enqueue, (uid, now + 10, old["messages"], False))
+            # The last ID is the current prompt. Keep IDs carried into the new
+            # step, and never put a completed flow's final pair on a timer.
+            if old and old["stage"] != "contact":
+                retired = [mid for mid in old["messages"] if mid not in messages]
+                if retired:
+                    await db.execute(enqueue, (uid, now + 10, retired, False))
             if stage == "invite":
                 await db.execute(enqueue, (uid, now + 5, messages, True))
         self.changed.set()
@@ -133,7 +144,7 @@ class Store:
                     UPDATE drewcopy_users SET stage='question', messages=%s
                     WHERE uid=%s AND stage='invite' AND messages=%s::bigint[]
                 """,
-                    ([prompt], job["uid"], job["messages"]),
+                    ([*job["messages"], prompt], job["uid"], job["messages"]),
                 )
             await db.execute("DELETE FROM drewcopy_jobs WHERE id=%s", (job["id"],))
 
