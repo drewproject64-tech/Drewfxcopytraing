@@ -213,7 +213,7 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             self.bot.items("sendMessage")[-2].text,
-            "You're one click away from exploring Drewfx forex signals for your $5,000 USD trading goal.",
+            "You're one click away from exploring Drewfx forex signals for your $5,000 trading goal.",
         )
         job = await self.invite_job()
         self.assertEqual(len(job["messages"]), 7)

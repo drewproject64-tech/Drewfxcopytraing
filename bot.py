@@ -35,7 +35,7 @@ from storage import Store
 CHANNEL = "https://t.me/DrewFXHub"
 DRAFT = "Hello, I want to start my $5,000 signals trading journey."
 CONTACT = "https://t.me/drewFxx?text=" + quote(DRAFT, safe="")
-INTRO = "You're one click away from exploring Drewfx forex signals for your $5,000 USD trading goal."
+INTRO = "You're one click away from exploring Drewfx forex signals for your $5,000 trading goal."
 QUESTION = "Have you joined @DrewFXHub? Once you’ve joined, you can ask Drewfx about getting started."
 PRIVACY = (
     "After /start, Drewfx saves your Telegram ID, name, username, language, interaction times "
