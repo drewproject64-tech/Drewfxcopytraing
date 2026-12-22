@@ -204,12 +204,16 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.bot.items("sendMediaGroup")), 1)
         self.assertEqual(len(self.bot.items("sendMediaGroup")[0].media), 5)
         self.assertEqual(
+            self.bot.items("sendMessage")[-1].text,
+            "Join our free signal trading channel.",
+        )
+        self.assertEqual(
             self.bot.items("sendMessage")[-1].reply_markup.inline_keyboard[0][0].url,
             CHANNEL,
         )
         self.assertEqual(
             self.bot.items("sendMessage")[-2].text,
-            "You're one click away from learning about copy trading with Drewfx.",
+            "You're one click away from exploring Drewfx forex signals for your $5,000 USD trading goal.",
         )
         job = await self.invite_job()
         self.assertEqual(len(job["messages"]), 7)
@@ -252,6 +256,14 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
             self.bot.items("sendMessage")[-1].reply_markup.inline_keyboard[0][0].url
         )
         self.assertEqual(link.path, "/drewFxx")
+        self.assertEqual(
+            DRAFT, "Hello, I want to start my $5,000 signals trading journey."
+        )
+        self.assertEqual(
+            self.bot.items("sendMessage")[-1].text,
+            "Tap below to open @drewFxx’s chat. Review the draft and press Send.\n\n"
+            + DRAFT,
+        )
         self.assertEqual(parse_qs(link.query)["text"], [DRAFT])
         self.assertEqual((await self.db.get(USER))["stage"], "contact")
         self.assertEqual(
